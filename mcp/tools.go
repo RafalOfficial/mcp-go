@@ -189,6 +189,15 @@ func (p CallToolParams) MarshalJSON() ([]byte, error) {
 		})
 	}
 
+	// omitempty keeps a nil map or pointer stored in an interface and would send
+	// it as null. Servers reject that, because arguments is an optional object.
+	switch v := reflect.ValueOf(p.Arguments); v.Kind() {
+	case reflect.Map, reflect.Pointer, reflect.Slice:
+		if v.IsNil() {
+			p.Arguments = nil
+		}
+	}
+
 	type alias CallToolParams
 	return json.Marshal(alias(p))
 }

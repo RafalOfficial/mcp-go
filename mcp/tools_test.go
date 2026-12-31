@@ -2777,6 +2777,33 @@ func TestCallToolParamsReplacesArgumentsWhenReused(t *testing.T) {
 	}
 }
 
+func TestCallToolParamsOmitsNilArguments(t *testing.T) {
+	type args struct {
+		Text string `json:"text"`
+	}
+	tests := []struct {
+		name      string
+		arguments any
+		want      string
+	}{
+		{name: "nil", arguments: nil, want: `{"name":"ping"}`},
+		{name: "nil map", arguments: map[string]any(nil), want: `{"name":"ping"}`},
+		{name: "nil map of strings", arguments: map[string]string(nil), want: `{"name":"ping"}`},
+		{name: "nil struct pointer", arguments: (*args)(nil), want: `{"name":"ping"}`},
+		{name: "nil raw JSON", arguments: json.RawMessage(nil), want: `{"name":"ping"}`},
+		{name: "empty map", arguments: map[string]any{}, want: `{"name":"ping","arguments":{}}`},
+		{name: "null inside a map", arguments: map[string]any{"text": nil}, want: `{"name":"ping","arguments":{"text":null}}`},
+		{name: "struct pointer", arguments: &args{Text: "hi"}, want: `{"name":"ping","arguments":{"text":"hi"}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data, err := json.Marshal(CallToolParams{Name: "ping", Arguments: tt.arguments})
+			require.NoError(t, err)
+			assert.JSONEq(t, tt.want, string(data))
+		})
+	}
+}
+
 func TestCallToolResultPreservesLargeIntegerStructuredContent(t *testing.T) {
 	raw := []byte(`{
 		"content": [{"type": "text", "text": "ok"}],

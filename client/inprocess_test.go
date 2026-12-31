@@ -780,6 +780,28 @@ func TestInProcessMCPClient_CloseBeforeStart(t *testing.T) {
 	}, 2*time.Second, 20*time.Millisecond, "notification-forwarding goroutine leaked after Close-before-Start")
 }
 
+// A nil map must reach the server as a call without arguments. The server
+// refuses "arguments": null when it validates the input schema.
+func TestInProcessMCPClient_CallToolWithNilArguments(t *testing.T) {
+	mcpServer := server.NewMCPServer("test-server", "1.0.0", server.WithInputSchemaValidation())
+	mcpServer.AddTool(mcp.NewTool("ping"), func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return mcp.NewToolResultText("pong"), nil
+	})
+	client, err := NewInProcessClient(mcpServer)
+	require.NoError(t, err)
+	defer client.Close()
+	_, err = client.Initialize(t.Context(), mcp.InitializeRequest{})
+	require.NoError(t, err)
+
+	var arguments map[string]any
+	request := mcp.CallToolRequest{}
+	request.Params.Name = "ping"
+	request.Params.Arguments = arguments
+	result, err := client.CallTool(t.Context(), request)
+	require.NoError(t, err)
+	require.False(t, result.IsError, "tool error: %v", result.Content)
+}
+
 // An in-process request carries no HTTP headers of its own, so a call made from inside a Streamable
 // HTTP handler is not checked against the headers of the request that handler is serving.
 func TestInProcessMCPClient_CalledFromAStreamableHTTPHandler(t *testing.T) {
