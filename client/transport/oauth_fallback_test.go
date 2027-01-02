@@ -92,6 +92,8 @@ func TestOAuthHandler_HostMetadataAtTheRoot(t *testing.T) {
 		oidcPath = "/v1/mcp/.well-known/openid-configuration"
 		rootAS   = "/.well-known/oauth-authorization-server"
 		rootOIDC = "/.well-known/openid-configuration"
+
+		page = "<!doctype html><title>app</title>"
 	)
 
 	tests := []struct {
@@ -144,7 +146,7 @@ func TestOAuthHandler_HostMetadataAtTheRoot(t *testing.T) {
 		{
 			name:          "root answering with something other than metadata leaves the default endpoints",
 			endpoint:      "/v1/mcp",
-			docs:          map[string]string{rootAS: "<!doctype html><title>app</title>", rootOIDC: `{}`},
+			docs:          map[string]string{rootAS: page, rootOIDC: `{}`},
 			wantEndpoint:  "/authorize",
 			wantRequested: []string{pathPRM, rootPRM, pathAS, pathOIDC, oidcPath, rootAS, rootOIDC},
 		},
@@ -158,6 +160,27 @@ func TestOAuthHandler_HostMetadataAtTheRoot(t *testing.T) {
 			name:          "host that answers unknown paths with empty JSON does not hide the root",
 			endpoint:      "/v1/mcp",
 			docs:          map[string]string{pathPRM: `{}`, rootPRM: `{}`, pathAS: `{}`, pathOIDC: `{}`, oidcPath: `{}`, rootAS: "/v1/authorize"},
+			wantEndpoint:  "/v1/authorize",
+			wantRequested: []string{pathPRM, rootPRM, pathAS, pathOIDC, oidcPath, rootAS},
+		},
+		{
+			name:          "host that answers unknown paths with its web app does not hide the root",
+			endpoint:      "/v1/mcp",
+			docs:          map[string]string{pathPRM: page, rootPRM: page, pathAS: page, pathOIDC: page, oidcPath: page, rootAS: "/v1/authorize"},
+			wantEndpoint:  "/v1/authorize",
+			wantRequested: []string{pathPRM, rootPRM, pathAS, pathOIDC, oidcPath, rootAS},
+		},
+		{
+			name:          "empty body does not hide the root",
+			endpoint:      "/v1/mcp",
+			docs:          map[string]string{pathPRM: "", rootAS: "/v1/authorize"},
+			wantEndpoint:  "/v1/authorize",
+			wantRequested: []string{pathPRM, rootPRM, pathAS, pathOIDC, oidcPath, rootAS},
+		},
+		{
+			name:          "JSON that is not an object does not hide the root",
+			endpoint:      "/v1/mcp",
+			docs:          map[string]string{pathPRM: `"Not Found"`, rootAS: "/v1/authorize"},
 			wantEndpoint:  "/v1/authorize",
 			wantRequested: []string{pathPRM, rootPRM, pathAS, pathOIDC, oidcPath, rootAS},
 		},
@@ -222,44 +245,64 @@ func TestOAuthHandler_HostMetadataAtTheRoot(t *testing.T) {
 	}
 }
 
-// TestOAuthHandler_AdvertisedEmptyResourceMetadataIsAnError is the counterpart:
-// a server that advertises a metadata URL has said where to look, so nothing
-// else is tried when that URL answers with empty JSON.
-func TestOAuthHandler_AdvertisedEmptyResourceMetadataIsAnError(t *testing.T) {
-	var (
-		mu        sync.Mutex
-		requested []string
-	)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		requested = append(requested, r.URL.Path)
-		mu.Unlock()
-		if r.URL.Path != "/.well-known/oauth-authorization-server" {
-			_, _ = w.Write([]byte(`{}`))
-			return
-		}
-		origin := "http://" + r.Host
-		assert.NoError(t, json.NewEncoder(w).Encode(AuthServerMetadata{
-			Issuer:                origin,
-			AuthorizationEndpoint: origin + "/v1/authorize",
-			TokenEndpoint:         origin + "/v1/token",
-		}))
-	}))
-	defer server.Close()
+// TestOAuthHandler_UnusableResourceMetadataIsAnError is the counterpart: these
+// answers end the discovery. A server that advertises a metadata URL has said
+// where to look, and a broken document at the well-known URL is the server's
+// own, so nothing else is tried.
+func TestOAuthHandler_UnusableResourceMetadataIsAnError(t *testing.T) {
+	const wellKnown = "/.well-known/oauth-protected-resource/v1/mcp"
+	tests := []struct {
+		name    string
+		path    string
+		body    string
+		wantErr string
+	}{
+		{"empty JSON at an advertised URL", "/advertised", `{}`, "omits required resource field"},
+		{"web app at an advertised URL", "/advertised", "<!doctype html><title>app</title>", "failed to decode"},
+		{"empty body at an advertised URL", "/advertised", "", "failed to decode"},
+		{"field of the wrong type", wellKnown, `{"resource": "/v1/mcp", "authorization_servers": "https://as.example.com"}`, "failed to decode"},
+		{"cut off", wellKnown, `{"resource": "/v1/mcp", "authorization_servers": [`, "failed to decode"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				mu        sync.Mutex
+				requested []string
+			)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				requested = append(requested, r.URL.Path)
+				mu.Unlock()
+				if r.URL.Path != "/.well-known/oauth-authorization-server" {
+					_, _ = w.Write([]byte(tt.body))
+					return
+				}
+				origin := "http://" + r.Host
+				assert.NoError(t, json.NewEncoder(w).Encode(AuthServerMetadata{
+					Issuer:                origin,
+					AuthorizationEndpoint: origin + "/v1/authorize",
+					TokenEndpoint:         origin + "/v1/token",
+				}))
+			}))
+			defer server.Close()
 
-	handler := NewOAuthHandler(OAuthConfig{
-		ClientID:    "test-client",
-		RedirectURI: "http://localhost/callback",
-		TokenStore:  NewMemoryTokenStore(),
-		PKCEEnabled: true,
-	})
-	handler.SetBaseURL(server.URL + "/v1/mcp")
-	handler.SetProtectedResourceMetadataURL(server.URL + "/advertised")
+			handler := NewOAuthHandler(OAuthConfig{
+				ClientID:    "test-client",
+				RedirectURI: "http://localhost/callback",
+				TokenStore:  NewMemoryTokenStore(),
+				PKCEEnabled: true,
+			})
+			handler.SetBaseURL(server.URL + "/v1/mcp")
+			if tt.path != wellKnown {
+				handler.SetProtectedResourceMetadataURL(server.URL + tt.path)
+			}
 
-	_, err := handler.GetServerMetadata(t.Context())
-	require.ErrorContains(t, err, "omits required resource field")
+			_, err := handler.GetServerMetadata(t.Context())
+			require.ErrorContains(t, err, tt.wantErr)
 
-	mu.Lock()
-	defer mu.Unlock()
-	assert.Equal(t, []string{"/advertised"}, requested)
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Equal(t, []string{tt.path}, requested)
+		})
+	}
 }

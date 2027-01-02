@@ -1083,12 +1083,14 @@ func (h *OAuthHandler) fetchServerMetadata(ctx context.Context) (metadataDiscove
 	var protectedResource OAuthProtectedResource
 	found := resp.StatusCode == http.StatusOK
 	if found {
-		if err := json.NewDecoder(newBoundedReader(resp.Body, maxOAuthBodyBytes)).Decode(&protectedResource); err != nil {
+		err := json.NewDecoder(newBoundedReader(resp.Body, maxOAuthBodyBytes)).Decode(&protectedResource)
+		if err != nil && (explicitMetadataURL || !isNotJSONObject(err)) {
 			return metadataDiscoveryResult{}, fmt.Errorf("failed to decode protected resource response: %w", err)
 		}
-		// A host may answer unknown paths with JSON such as {}. At a URL the
-		// server didn't advertise, a document that names neither a resource nor
-		// an authorization server therefore counts as no document.
+		// A host may answer unknown paths with the page of its web app or with
+		// JSON such as {}. At a URL the server didn't advertise, a body that
+		// names neither a resource nor an authorization server therefore counts
+		// as no document.
 		if !explicitMetadataURL && protectedResource.Resource == "" && len(protectedResource.AuthorizationServers) == 0 {
 			found = false
 		}
@@ -1231,6 +1233,17 @@ func (h *OAuthHandler) fetchServerMetadata(ctx context.Context) (metadataDiscove
 		return metadataDiscoveryResult{}, fmt.Errorf("failed to get default endpoints: %w", err)
 	}
 	return metadataDiscoveryResult{metadata: metadata, resourceURL: resourceURL}, nil
+}
+
+// isNotJSONObject reports whether err, from decoding a response body into a
+// struct, says that the body is empty or something other than a JSON object,
+// such as an HTML page. It is false when the body could not be read or when a
+// field of the object has the wrong type.
+func isNotJSONObject(err error) bool {
+	var syntaxError *json.SyntaxError
+	var typeError *json.UnmarshalTypeError
+	return errors.Is(err, io.EOF) || errors.As(err, &syntaxError) ||
+		errors.As(err, &typeError) && typeError.Field == ""
 }
 
 // configuredResourceURL returns the RFC 8707 resource indicator for the MCP
